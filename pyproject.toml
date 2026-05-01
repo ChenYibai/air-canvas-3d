@@ -1,0 +1,13 @@
+[project]
+name = "pj"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "mediapipe>=0.10.33",
+    "pyqt6>=6.11.0",
+    "sympy>=1.14.0",
+    "torch>=2.11.0",
+    "vispy>=0.16.1",
+]
