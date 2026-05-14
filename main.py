@@ -121,14 +121,22 @@ def to2d(pt_3d):
     py = int(pt_3d[1] / pt_3d[2] / PIXEL_TANGENT + HEIGHT / 2)
     return px, py
 
-lib.bounded_BFS.argtypes = [
-    np.ctypeslib.ndpointer(dtype=np.float32, ndim=3, flags='C_CONTIGUOUS'),
-    np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
-    np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
-    ctypes.POINTER(ctypes.c_uint8), # output
-    ctypes.c_int, ctypes.c_int, ctypes.c_int
-] # image, lower_bound, upper_bound, output, h, w, dilate_width
-lib.bounded_BFS.restype = None
+import torch
+from models.unet import UNet
+from PIL import Image
+from torchvision import tv_tensors
+from torchvision.transforms import v2
+unet_model = UNet(in_channels=4, out_channels=1)
+unet_model.load_state_dict(torch.load("models/unet_model.pth"))
+unet_model.eval()
+# lib.bounded_BFS.argtypes = [
+#     np.ctypeslib.ndpointer(dtype=np.float32, ndim=3, flags='C_CONTIGUOUS'),
+#     np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
+#     np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
+#     ctypes.POINTER(ctypes.c_uint8), # output
+#     ctypes.c_int, ctypes.c_int, ctypes.c_int
+# ] # image, lower_bound, upper_bound, output, h, w, dilate_width
+# lib.bounded_BFS.restype = None
 def get_hand_mask(image, result, depth):
     if not result.hand_landmarks:
         return np.zeros(image.shape[:2], dtype=np.uint8)
@@ -145,22 +153,42 @@ def get_hand_mask(image, result, depth):
     for seg in segments:
         p1, p2 = lm[list(seg)]
         cv2.line(lower_bound, p1, p2, 255, 2)
-    upper_bound = lower_bound.copy()
-    DILATE_WIDTH = 0.010 # in meters
+    # upper_bound = lower_bound.copy()
+    # DILATE_WIDTH = np.array([0.003, 0.007]) # in meters
+    # dilate_width = (DILATE_WIDTH / (depth * PIXEL_TANGENT)).astype(np.int16) # in pixels
+    # kernel_size = dilate_width * 2 + 1
+    # lower_bound = cv2.dilate(lower_bound, np.ones((kernel_size[0], kernel_size[0]), dtype=np.uint8))
+    # upper_bound = cv2.dilate(upper_bound, np.ones((kernel_size[1], kernel_size[1]), dtype=np.uint8))
+    # blur = cv2.GaussianBlur(image.astype(np.float32), (3, 3), 0)
+    # answer = np.zeros((h, w), dtype=np.uint8)
+    # lib.bounded_BFS(blur, lower_bound, upper_bound, answer.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+    #                 h, w, dilate_width[1] - dilate_width[0])
+    # answer = cv2.morphologyEx(answer, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    # return answer
+    DILATE_WIDTH = 0.002 # in meters
     dilate_width = int(DILATE_WIDTH / (depth * PIXEL_TANGENT)) # in pixels
     kernel_size = dilate_width * 2 + 1
-    upper_bound = cv2.dilate(upper_bound, np.ones((kernel_size, kernel_size), dtype=np.uint8))
-    blur = cv2.GaussianBlur(image.astype(np.float32), (3, 3), 0)
+    lower_bound = cv2.dilate(lower_bound, np.ones((kernel_size, kernel_size), dtype=np.uint8))
+    size, anchor, sl = ROI(lm, margin=30)
+    lower_bound = tv_tensors.Mask(lower_bound[sl])
+    image = Image.fromarray(cv2.cvtColor(image[sl], cv2.COLOR_BGR2RGB))
+    transform = v2.Compose([v2.Resize((80, 80)), v2.ToTensor()])
+    image, lower_bound = transform(image, lower_bound)
+    lower_bound = (lower_bound > 127).unsqueeze(0).float()
+    input_tensor = torch.cat([image, lower_bound], dim=0).unsqueeze(0)
+    with torch.no_grad():
+        output = unet_model(input_tensor).squeeze().numpy()
+    output = cv2.resize(output, (size[1], size[0]), interpolation=cv2.INTER_LINEAR)
+    mask = (output > 0).astype(np.uint8) * 255
     answer = np.zeros((h, w), dtype=np.uint8)
-    lib.bounded_BFS(blur, lower_bound, upper_bound, answer.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)), h, w, dilate_width)
-    answer = cv2.morphologyEx(answer, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    answer[sl] = mask
     return answer
 
-def ROI(pts):
-    x_min = np.clip(int(pts[:,0].min()) - 10, 0, WIDTH)
-    x_max = np.clip(int(pts[:,0].max()) + 10, 0, WIDTH)
-    y_min = np.clip(int(pts[:,1].min()) - 10, 0, HEIGHT)
-    y_max = np.clip(int(pts[:,1].max()) + 10, 0, HEIGHT)
+def ROI(pts, margin=10):
+    x_min = np.clip(int(pts[:,0].min()) - margin, 0, WIDTH)
+    x_max = np.clip(int(pts[:,0].max()) + margin, 0, WIDTH)
+    y_min = np.clip(int(pts[:,1].min()) - margin, 0, HEIGHT)
+    y_max = np.clip(int(pts[:,1].max()) + margin, 0, HEIGHT)
     anchor = np.array([x_min, y_min])
     sl = (slice(y_min, y_max), slice(x_min, x_max))
     size = (y_max - y_min, x_max - x_min)
@@ -240,6 +268,7 @@ def result_callback(result, output_image: mp.Image, timestamp_ms: int):
         pt = int(pt[0] * WIDTH), int(pt[1] * HEIGHT) # in pixels
         depth = get_depth(result, pointing_grad_funcs) # in meters
         hand_mask = get_hand_mask(annotated_img, result, depth).astype(bool)
+        annotated_img = np.where(hand_mask[:,:,None], annotated_img // 2 + np.array([255, 0, 0], dtype=np.uint8) // 2, annotated_img)
         vertex_depths = get_depth(result, grad_funcs, full_hand=True)
         depth_map = get_depth_map(result, vertex_depths, hand_mask)
         cv2.circle(annotated_img, pt, 5, (0, 0, 255), -1)

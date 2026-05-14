@@ -12,6 +12,12 @@ wheels/
 # Output files
 trajectory.txt
 *.so
+data/*.jpg
+models/*.pth
+
+# Auxiliary files
+data.zip
+models/read_dataset.py
 
 # System files
 .DS_Store
