@@ -1,4 +1,7 @@
 # Report on CV Project "Air Canvas"
+**Yibai Chen** 2025011031, **Zhenyu Dong** 2025011034
+
+(Project option 2: open-ended project)
 
 ## What is this
 Air Canvas is a real-time 3D drawing application that allows users to draw in mid-air using hand gestures captured by a monocular RGB camera. The core idea is to track the user's index fingertip in 3D space and render strokes on screen, creating the illusion of painting in the air.

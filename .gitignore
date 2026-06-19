@@ -16,8 +16,7 @@ data/*.jpg
 models/*.pth
 
 # Auxiliary files
-data.zip
-models/read_dataset.py
+submission.zip
 
 # System files
 .DS_Store
