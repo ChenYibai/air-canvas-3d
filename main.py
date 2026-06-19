@@ -19,13 +19,17 @@ def pointing_pos(result):
         not _is_straight([13,14,15,16]) and not _is_straight([17,18,19,20])
     return (hand_landmarks[8].x, hand_landmarks[8].y), is_pointing
 
-def newton_GD(grad_func, loss_func, init, steps=1000):
+def newton_GD(grad_func, loss_func, init, steps=1000, threshold=0):
     x = np.array(init, dtype=np.float64)
     for _ in range(steps):
         grad = np.array(grad_func(*x))
         if grad.dot(grad) == 0:
             break
-        x -= loss_func(*x) * grad / grad.dot(grad)
+        loss = loss_func(*x)
+        if loss <= threshold:
+            x -= grad * 0.1
+        else:
+            x -= loss * grad / grad.dot(grad)
     return x
 
 FOCAL_LENGTH = 1000 # in pixels
@@ -78,7 +82,10 @@ def get_depth(result, grad_funcs, full_hand=False):
     v = np.array(v)
     grad_func_v = lambda *a: grad_func(*a, *v)
     loss_func_v = lambda *a: loss_func(*a, *v)
-    opt = newton_GD(grad_func_v, loss_func_v, estimate, steps=100)
+    if not full_hand:
+        opt = newton_GD(grad_func_v, loss_func_v, estimate, steps=30)
+    else:
+        opt = newton_GD(grad_func_v, loss_func_v, estimate, steps=100, threshold=1e-4)
     if not full_hand:
         res = opt[local_idx[8]]
         if abs(res) > 5:

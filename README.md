@@ -40,7 +40,7 @@ pj/
 Full structure of the project includes these additional files used during development:
 ```
 pj/
-|-- lib.cpp (C++ library for fast bounded BFS used in data collection)
+|-- lib.cpp (C++ library for fast BFS used in data collection)
 |-- models/
     |-- eval_unet.py (Evaluate UNet on validation set)
 |-- data/
@@ -90,22 +90,18 @@ We train a lightweight **UNet** (1.9M parameters) for hand segmentation. The arc
 
 **Dataset preparation.** We recorded our own hand images under two settings:
 - **Synthetic data (80% of training set):** Hands recorded against a black screen for easy ground truth (GT) extraction via HSV thresholding. The hand is then imposed onto preset natural backgrounds or synthetic backgrounds with skin-like colors to increase difficulty. Data augmentation includes random cropping, rotation, color jitter, and background substitution.
-- **Real scene data (20% of training set):** Hands captured in real environments, including challenging scenarios like hand-over-face and extreme lighting. Pseudo-labels are obtained using a **bounded BFS** algorithm (implemented in C++ for speed): starting from a dilated lower bound, the BFS expands into neighboring pixels that have similar color, constrained by an upper bound and a maximum propagation distance. Labels are later cleaned by running the trained model itself and applying a confidence threshold of 4.6 on the output logits (0.99 after Sigmoid), keeping only pixels where the model is highly confident.
+- **Real scene data (20% of training set):** Hands captured in real environments, including challenging scenarios like hand-over-face and extreme lighting. Pseudo-labels are obtained using naive BFS algorithm. Labels are later cleaned by running the trained model itself and applying a confidence threshold of 4.6 on the output logits (0.99 after Sigmoid), keeping only pixels where the model is highly confident.
 
 **Efficiency.** Input images are cropped to the ROI around the hand and downscaled to $80 \times 80$ pixels, keeping the model compact and fast.
 
 ### Occlusion handling
 To correctly handle mutual occlusion between the hand and the drawing, we need to know the depth of every pixel on the hand, not just the landmark positions.
 
-**Full-hand depth estimation.** We extend the P3P formulation to a **PnP-like problem** with 21 keypoints and 29 distance constraints. Unlike rigid PnP, the hand is non-rigid, so we only enforce distances between pairs that have fixed anatomical relationships (e.g., bone lengths within a finger). The same Newton gradient descent optimization is used, with the initial estimate refined by the relative $z$ values from MediaPipe (MediaPipe gives a very inaccurate estimate of the relative depths of keypoints), and the result is also EMA-smoothed.
+**Full-hand depth estimation.** We extend the P3P formulation to a **PnP-like problem** with 21 keypoints and 29 distance constraints. Unlike rigid PnP, the hand is non-rigid, so we only enforce distances between pairs that have fixed anatomical relationships (e.g., bone lengths within a finger). Newton gradient descent optimization is used, but we switch to standard gradient descent after the loss falls below a threshold. The initial estimate comes from MediaPipe (which gives a very inaccurate estimate of the relative depths of keypoints), and the result is also EMA-smoothed.
 
 **Depth map construction.** Given the vertex depths at all landmarks, we construct a per-pixel depth map for the entire hand using linear interpolation based on anatomical priors.
 
-**Occlusion resolution.** When rendering a line segment of the drawing, each pixel of the segment is tested:
-- If the pixel falls within the hand segmentation mask AND the drawing point's depth is greater than the hand depth map value at that pixel, the drawing is occluded (hidden behind the hand).
-- Otherwise, the drawing is visible and rendered on top.
-
-This allows the hand to correctly occlude background strokes while foreground strokes (closer to the camera than the hand) remain visible.
+**Occlusion resolution.** A drawing segment is occluded if its depth is greater than the hand depth map and it falls within the segmentation mask.
 
 ### Other details
 - **Drawing representation:** The drawing is saved as a list of vertices $(x, y, z, t)$ where $(x, y, z)$ are metric 3D coordinates and $t$ is the timestamp.
@@ -120,7 +116,10 @@ The figures below demonstrate the application in action. The system successfully
 *A 3D cube drawn in mid-air. Wriggling lines are due to my hand shaking.*
 
 ![Occlusion example: hand in a ring](screenshots/occlusion.png)
-*An example of occlusion handling: the user's hand is placed inside a previously drawn ring. The hand correctly occludes the back portion of the ring while the front portion remains visible, demonstrating correct depth ordering.*
+*Occlusion between user's hand and a ring*
+
+![3D hand model](screenshots/occlusion3d.png)
+*The 3D hand model enables the segment to be occluded by only the nearest part of the hand.*
 
 ### Quantitative metrics
 **Hand segmentation.** On our validation set of 39 real-scene images:
@@ -132,7 +131,7 @@ We further evaluated generalization on the **VLM-HandOverFace** dataset [1] (R-L
 - Our UNet achieves **mIoU 0.6715**, outperforming RefineNet (0.5773) and SegNet (0.4318), both of which were trained on this dataset for 200 epochs.
 - State-of-the-art on VLM-HandOverFace is mIoU 0.8009 by MPSPNet [2] (ResNet101 backbone, trained until convergence). Our model achieves competitive performance despite being 1–2 orders of magnitude smaller and never trained on this dataset.
 
-**Depth estimation.** The accuracy depends heavily on the hand gesture. For common drawing gestures (index finger pointing toward the camera, palm roughly facing the camera), the depth error is typically **< 10%**. For extreme gestures (e.g., palm perpendicular to the screen, or highly oblique finger orientations), the error can be unbounded, as the PnP approach breaks down.
+**Depth estimation.** The accuracy depends heavily on the hand gesture. For common drawing gestures (index finger pointing toward the camera, palm roughly facing the camera), the depth error is typically **< 10%**. For extreme gestures (e.g., palm perpendicular to the screen, or highly oblique finger orientations), the error can be very large, as the PnP approach breaks down.
 
 ## References
 [1] Ghanem, Sakher & Imran, Ashiq & Athitsos, Vassilis. (2019). Analysis of hand segmentation on challenging hand over face scenario. 236-242. 10.1145/3316782.3321534. 
