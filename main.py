@@ -6,9 +6,6 @@ import sympy as sp
 import cv2
 import time
 
-import ctypes
-lib = ctypes.CDLL('./lib.so')
-
 def pointing_pos(result):
     if not result.hand_landmarks:
         return None, False
@@ -31,13 +28,13 @@ def newton_GD(grad_func, loss_func, init, steps=1000):
         x -= loss_func(*x) * grad / grad.dot(grad)
     return x
 
-PIXEL_TANGENT = 0.001 # tangent of angle spanned by one pixel
+FOCAL_LENGTH = 1000 # in pixels
+PIXEL_TANGENT = 1 / FOCAL_LENGTH # tangent of angle spanned by one pixel
 WIDTH, HEIGHT = 0, 0 # to be set when processing the first frame
 BETA = 0.7 # smoothing factor for depth estimation
 depth_ema = None
 hand_model_ema = None
 # HAND_MODEL: list of (i, j, d). i, j are landmark indices, d is distance in meters
-# HAND_MODEL = [(0,5,0.078),(0,17,0.073),(5,17,0.054),(5,8,0.082),(8,17,0.103),(5,6,0.042),(8,6,0.040),(17,6,0.075)]
 with open('hand_model.txt', 'r') as f:
     lines = f.readlines()
     POINTING_MODEL = eval(lines[0])
@@ -96,21 +93,6 @@ def get_depth(result, grad_funcs, full_hand=False):
         hand_model_ema = BETA * hand_model_ema + (1 - BETA) * opt if hand_model_ema is not None else opt
         return hand_model_ema
 
-# def draw_landmarks_on_image(image, detection_result):
-#     mp_hands = mp.tasks.vision.HandLandmarksConnections
-#     mp_drawing = mp.tasks.vision.drawing_utils
-#     mp_drawing_styles = mp.tasks.vision.drawing_styles
-#     hand_landmarks_list = detection_result.hand_landmarks
-#     for idx in range(len(hand_landmarks_list)):
-#         hand_landmarks = hand_landmarks_list[idx]
-#         mp_drawing.draw_landmarks(
-#             image,
-#             hand_landmarks,
-#             mp_hands.HAND_CONNECTIONS,
-#             mp_drawing_styles.get_default_hand_landmarks_style(),
-#             mp_drawing_styles.get_default_hand_connections_style())
-#     return image
-
 def to3d(px, py, depth):
     wx = depth * PIXEL_TANGENT * (px - WIDTH / 2)
     wy = depth * PIXEL_TANGENT * (py - HEIGHT / 2)
@@ -129,14 +111,6 @@ from torchvision.transforms import v2
 unet_model = UNet(in_channels=4, out_channels=1)
 unet_model.load_state_dict(torch.load("models/unet_model.pth"))
 unet_model.eval()
-# lib.bounded_BFS.argtypes = [
-#     np.ctypeslib.ndpointer(dtype=np.float32, ndim=3, flags='C_CONTIGUOUS'),
-#     np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
-#     np.ctypeslib.ndpointer(dtype=np.uint8, ndim=2, flags='C_CONTIGUOUS'),
-#     ctypes.POINTER(ctypes.c_uint8), # output
-#     ctypes.c_int, ctypes.c_int, ctypes.c_int
-# ] # image, lower_bound, upper_bound, output, h, w, dilate_width
-# lib.bounded_BFS.restype = None
 def get_hand_mask(image, result, depth):
     if not result.hand_landmarks:
         return np.zeros(image.shape[:2], dtype=np.uint8)
@@ -153,18 +127,6 @@ def get_hand_mask(image, result, depth):
     for seg in segments:
         p1, p2 = lm[list(seg)]
         cv2.line(lower_bound, p1, p2, 255, 2)
-    # upper_bound = lower_bound.copy()
-    # DILATE_WIDTH = np.array([0.003, 0.007]) # in meters
-    # dilate_width = (DILATE_WIDTH / (depth * PIXEL_TANGENT)).astype(np.int16) # in pixels
-    # kernel_size = dilate_width * 2 + 1
-    # lower_bound = cv2.dilate(lower_bound, np.ones((kernel_size[0], kernel_size[0]), dtype=np.uint8))
-    # upper_bound = cv2.dilate(upper_bound, np.ones((kernel_size[1], kernel_size[1]), dtype=np.uint8))
-    # blur = cv2.GaussianBlur(image.astype(np.float32), (3, 3), 0)
-    # answer = np.zeros((h, w), dtype=np.uint8)
-    # lib.bounded_BFS(blur, lower_bound, upper_bound, answer.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-    #                 h, w, dilate_width[1] - dilate_width[0])
-    # answer = cv2.morphologyEx(answer, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
-    # return answer
     DILATE_WIDTH = 0.002 # in meters
     dilate_width = int(DILATE_WIDTH / (depth * PIXEL_TANGENT)) # in pixels
     kernel_size = dilate_width * 2 + 1
@@ -254,6 +216,39 @@ ts_last_point = -100.
 point_ema = None
 TRIM_TIME = 0.3 # in seconds
 RELEASE_TIME = 0.5 # in seconds
+
+def thickness(depth):
+    return np.clip(int(2 / depth), 1, 10)
+
+def get_miniview(azimuth, altitude, size, pt_3d):
+    if len(points) == 0:
+        return np.zeros((size, size, 3), dtype=np.uint8)
+    M = np.array([[np.cos(azimuth), 0, -np.sin(azimuth)],
+                  [-np.sin(azimuth)*np.sin(altitude), np.cos(altitude), -np.cos(azimuth)*np.sin(altitude)],
+                  [np.sin(azimuth)*np.cos(altitude), np.sin(altitude), np.cos(azimuth)*np.cos(altitude)]])
+    pts = np.array(points)
+    pts[:, :3] = pts[:, :3] @ M.T # Rotate
+    delta = np.zeros(3)
+    delta[0:2] = -pts[:, 0:2].mean(axis=0)
+    pts[:, :2] += delta[0:2]
+    r = np.sqrt(pts[:,0]**2 + pts[:,1]**2)
+    delta[2] = np.maximum(np.max(2 * r / (0.9 * size * PIXEL_TANGENT) - pts[:, 2]), 0.01 - np.min(pts[:, 2]))
+    pts[:, 2] += delta[2] # Translate
+    pts[:, 0:2] = pts[:, 0:2] / (pts[:, 2:3] * PIXEL_TANGENT) + size / 2 # Project
+    img = np.zeros((size, size, 3), dtype=np.uint8)
+    for i in range(1, len(pts)):
+        if pts[i][3] - pts[i-1][3] > RELEASE_TIME:
+            continue
+        x1, y1, x2, y2 = pts[i-1][0], pts[i-1][1], pts[i][0], pts[i][1]
+        x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
+        cv2.line(img, (x1, y1), (x2, y2), (0, 0, 255), thickness(pts[i][2]))
+    if pt_3d is not None:
+        pt_3d = pt_3d @ M.T + delta
+        if pt_3d[2] > 0.01:
+            pt_2d = pt_3d[:2] / (pt_3d[2] * PIXEL_TANGENT) + size / 2
+            cv2.circle(img, (int(pt_2d[0]), int(pt_2d[1])), thickness(pt_3d[2]), (0, 128, 255), -1)
+    return img
+
 pointing_grad_funcs = build_grad_func(POINTING_MODEL) # grad(a,v), loss(a,v), index tables
 grad_funcs = build_grad_func(HAND_MODEL)
 def result_callback(result, output_image: mp.Image, timestamp_ms: int):
@@ -261,14 +256,12 @@ def result_callback(result, output_image: mp.Image, timestamp_ms: int):
     global annotated_image, points, ts_drawing_start, ts_last_point, point_ema
     annotated_img = output_image.numpy_view().copy()
     annotated_img = cv2.cvtColor(annotated_img, cv2.COLOR_RGB2BGR)
-    # annotated_img = draw_landmarks_on_image(annotated_img, result)
     ts = timestamp_ms / 1000
     pt, is_pointing = pointing_pos(result) # in fractions
     if pt is not None:
         pt = int(pt[0] * WIDTH), int(pt[1] * HEIGHT) # in pixels
         depth = get_depth(result, pointing_grad_funcs) # in meters
         hand_mask = get_hand_mask(annotated_img, result, depth).astype(bool)
-        annotated_img = np.where(hand_mask[:,:,None], annotated_img // 2 + np.array([255, 0, 0], dtype=np.uint8) // 2, annotated_img)
         vertex_depths = get_depth(result, grad_funcs, full_hand=True)
         depth_map = get_depth_map(result, vertex_depths, hand_mask)
         cv2.circle(annotated_img, pt, 5, (0, 0, 255), -1)
@@ -294,20 +287,23 @@ def result_callback(result, output_image: mp.Image, timestamp_ms: int):
         pt1 = to2d(points[i-1]) # in pixels
         pt2 = to2d(points[i])
         if pt is None or not _is_occluded(pt1, points[i-1][2]) and not _is_occluded(pt2, points[i][2]):
-            cv2.line(annotated_img, pt1, pt2, (0, 0, 255), int(2 / points[i][2]))
+            cv2.line(annotated_img, pt1, pt2, (0, 0, 255), thickness(points[i][2]))
         else:
             size, anchor, sl = ROI(np.array([pt1, pt2]))
             drawing = np.zeros(size, dtype=np.uint8)
-            cv2.line(drawing, pt1 - anchor, pt2 - anchor, 255, int(2 / points[i][2]))
+            cv2.line(drawing, pt1 - anchor, pt2 - anchor, 255, thickness(points[i][2]))
             annotated_img[sl][~hand_mask[sl] & (drawing > 0)] = np.array([0, 0, 255], dtype=np.uint8)
     annotated_img = annotated_img[:, ::-1, :].copy()
+    azimuth = timestamp_ms / 10000 * np.pi
+    miniview = get_miniview(azimuth, np.pi/6, 400, point_ema if is_pointing else to3d(pt[0], pt[1], depth) if pt is not None else None)
+    annotated_img[:400, :400] = miniview
     if pt is not None:
         cv2.putText(annotated_img, f"Depth: {depth:.3f} m, Latency: {int(time.time() * 1000) - ts_callback_start} ms", (0, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
     annotated_image = annotated_img
 
 def main():
-    cv2.namedWindow('Hand Landmarks', cv2.WINDOW_NORMAL)
-    cv2.resizeWindow('Hand Landmarks', 640, 360)
+    cv2.namedWindow('Air Canvas', cv2.WINDOW_NORMAL)
+    cv2.resizeWindow('Air Canvas', 640, 360)
 
     base_options = python.BaseOptions(model_asset_path='models/hand_landmarker.task')
     options = vision.HandLandmarkerOptions(base_options=base_options,
@@ -331,7 +327,7 @@ def main():
             detector.detect_async(image, timestamp)
             last_timestamp = timestamp
         if annotated_image is not None:
-            cv2.imshow('Hand Landmarks', annotated_image)
+            cv2.imshow('Air Canvas', annotated_image)
         if cv2.waitKey(1) & 0xFF == ord('q'):
             break
     cap.release()

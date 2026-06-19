@@ -10,7 +10,8 @@ lib = ctypes.CDLL('./lib.so')
 
 annotated_image = None
 WIDTH, HEIGHT = 0, 0
-PIXEL_TANGENT = 0.001
+FOCAL_LENGTH = 1000 # in pixels
+PIXEL_TANGENT = 1 / FOCAL_LENGTH
 
 def ROI(pts):
     x_min = np.clip(int(pts[:,0].min()) - 30, 0, WIDTH)
