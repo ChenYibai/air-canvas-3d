@@ -1,7 +1,5 @@
-# Report on CV Project "Air Canvas"
-**Yibai Chen** 2025011031, **Zhenyu Dong** 2025011034
-
-(Project option 2: open-ended project)
+# Air Canvas 3D
+A computer vision course project.
 
 ## What is this
 Air Canvas is a real-time 3D drawing application that allows users to draw in mid-air using hand gestures captured by a monocular RGB camera. The core idea is to track the user's index fingertip in 3D space and render strokes on screen, creating the illusion of painting in the air.
@@ -46,7 +44,7 @@ pj/
 |-- data/
     |-- collect_data.py (Collect hand segmentation dataset with pseudo-labels)
     |-- clean_data.py (Refine pseudo-labels using the trained UNet)
-    |-- (Many images)
+    |-- (15M training images, not uploaded)
 ```
 These files are included for completeness only; their usage is not detailed here.
 
@@ -134,6 +132,6 @@ We further evaluated generalization on the **VLM-HandOverFace** dataset [1] (R-L
 **Depth estimation.** The accuracy depends heavily on the hand gesture. For common drawing gestures (index finger pointing toward the camera, palm roughly facing the camera), the depth error is typically **< 10%**. For extreme gestures (e.g., palm perpendicular to the screen, or highly oblique finger orientations), the error can be very large, as the PnP approach breaks down.
 
 ## References
-[1] Ghanem, Sakher & Imran, Ashiq & Athitsos, Vassilis. (2019). Analysis of hand segmentation on challenging hand over face scenario. 236-242. 10.1145/3316782.3321534. 
+[1] Ghanem, Sakher & Imran, Ashiq & Athitsos, Vassilis. (2019). Analysis of hand segmentation on challenging hand over face scenario. 236-242. 10.1145/3316782.3321534. [link](https://www.researchgate.net/publication/333360293_Analysis_of_hand_segmentation_on_challenging_hand_over_face_scenario)
 
-[2] Ghanem, Sakher, "Hand-Over-Face Segmentation" (2020). Computer Science and Engineering Dissertations - Archive. 351. https://mavmatrix.uta.edu/cse_dissertations/351 
+[2] Ghanem, Sakher, "Hand-Over-Face Segmentation" (2020). Computer Science and Engineering Dissertations - Archive. 351. [link](https://mavmatrix.uta.edu/cse_dissertations/351) 
